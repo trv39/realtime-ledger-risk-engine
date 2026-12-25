@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from src.ledger.database import (
     BankingLedger,
+    ConflictError,
     InsufficientFundsError,
     LedgerError,
     NotFoundError,
@@ -44,12 +45,17 @@ class ReviewResolveRequest(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class DisputeCreateRequest(BaseModel):
+    reason: str = Field(default="confirmed chargeback fraud", min_length=1, max_length=500)
+
+
 def create_app(
     db_path: Path | str | None = None,
     model_path: Path | str | None = None,
     schema_path: Path | str | None = None,
     threshold_override: float | None = None,
     risk_engine: Any | None = None,
+    replay_feedback_on_startup: bool = True,
 ) -> FastAPI:
     """Create an isolated FastAPI app wired to a SQLite ledger and risk scoring engine."""
     load_dotenv()
@@ -70,12 +76,19 @@ def create_app(
         threshold_override=threshold_override,
     )
 
+    replayed_feedback_count = 0
+    if replay_feedback_on_startup and hasattr(engine, "learn_feedback"):
+        for event in ledger.list_labeled_feedback_events():
+            engine.learn_feedback(event["record"], event["is_fraud"])
+            replayed_feedback_count += 1
+
     app = FastAPI(
         title="Real-Time Banking Ledger & Streaming Credit-Risk Engine",
-        version="0.2.0",
+        version="0.3.0",
     )
     app.state.ledger = ledger
     app.state.risk_engine = engine
+    app.state.replayed_feedback_count = replayed_feedback_count
 
     def get_current_user(x_api_key: str = Header(..., alias="X-API-Key")) -> dict[str, Any]:
         user = ledger.authenticate_user(x_api_key)
@@ -101,6 +114,7 @@ def create_app(
             "status": "ok",
             "risk_threshold": engine.threshold,
             "online_updates": engine.online_updates,
+            "replayed_feedback_on_startup": replayed_feedback_count,
             "active_risk_mode": getattr(engine, "active_mode", "xgboost_primary"),
             "drift_active": getattr(engine, "drift_active", False),
             "total_system_cents": total_cents,
@@ -110,19 +124,26 @@ def create_app(
     @app.get("/risk/status")
     def risk_status(_: dict[str, Any] = Depends(require_employee)) -> dict[str, Any]:
         if hasattr(engine, "get_status"):
-            return engine.get_status()
-        return {
-            "active_mode": getattr(engine, "active_mode", "xgboost_primary"),
-            "drift_active": getattr(engine, "drift_active", False),
-            "online_updates": engine.online_updates,
-            "primary_threshold": engine.threshold,
-        }
+            out = engine.get_status()
+        else:
+            out = {
+                "active_mode": getattr(engine, "active_mode", "xgboost_primary"),
+                "drift_active": getattr(engine, "drift_active", False),
+                "online_updates": engine.online_updates,
+                "primary_threshold": engine.threshold,
+            }
+        out["replayed_feedback_on_startup"] = replayed_feedback_count
+        return out
 
     @app.post("/risk/reset-drift")
     def reset_drift(_: dict[str, Any] = Depends(require_employee)) -> dict[str, Any]:
         if hasattr(engine, "reset_drift_mode"):
             return engine.reset_drift_mode()
         return {"active_mode": "xgboost_primary", "drift_active": False}
+
+    @app.get("/ledger/reconcile")
+    def reconcile_ledger(_: dict[str, Any] = Depends(require_employee)) -> dict[str, Any]:
+        return ledger.reconcile_ledger()
 
     @app.post("/users", status_code=status.HTTP_201_CREATED)
     def create_user(payload: UserCreateRequest) -> dict[str, Any]:
@@ -191,6 +212,23 @@ def create_app(
             )
         return ledger.get_account_statement(account_id=account_id, limit=limit)
 
+    @app.get("/accounts/{account_id}/entries")
+    def get_account_entries(
+        account_id: int,
+        limit: int = Query(default=100, ge=1, le=500),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> list[dict[str, Any]]:
+        try:
+            account = ledger.get_account(account_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        if user["role"] == "customer" and account["owner_user_id"] != user["user_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Customers can only view ledger entries for their own accounts.",
+            )
+        return ledger.list_ledger_entries(account_id=account_id, limit=limit)
+
     @app.get("/transactions")
     def list_transactions(
         account_id: int | None = Query(default=None, gt=0),
@@ -216,6 +254,7 @@ def create_app(
     @app.post("/transactions", status_code=status.HTTP_201_CREATED)
     def submit_transaction(
         payload: TransactionRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         try:
@@ -227,15 +266,53 @@ def create_app(
                 amount=payload.amount,
                 step=payload.step,
                 risk_scorer=engine,
+                idempotency_key=idempotency_key,
             )
         except PermissionDeniedError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except NotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-        except InsufficientFundsError as exc:
+        except (InsufficientFundsError, ConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except LedgerError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/transactions/{tx_id}/dispute", status_code=status.HTTP_201_CREATED)
+    def record_dispute(
+        tx_id: int,
+        payload: DisputeCreateRequest,
+        employee: dict[str, Any] = Depends(require_employee),
+    ) -> dict[str, Any]:
+        try:
+            result = ledger.record_dispute(
+                employee_user=employee,
+                tx_id=tx_id,
+                reason=payload.reason,
+            )
+        except PermissionDeniedError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except LedgerError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        updates = engine.learn_feedback(
+            result["feedback_record"],
+            result["is_fraud_label"],
+        )
+        result["online_updates"] = updates
+        result["active_risk_mode"] = getattr(engine, "active_mode", "xgboost_primary")
+        result["drift_active"] = getattr(engine, "drift_active", False)
+        return result
+
+    @app.get("/disputes")
+    def list_disputes(
+        limit: int = Query(default=100, ge=1, le=500),
+        _: dict[str, Any] = Depends(require_employee),
+    ) -> list[dict[str, Any]]:
+        return ledger.list_disputes(limit=limit)
 
     @app.get("/review-queue")
     def list_review_queue(

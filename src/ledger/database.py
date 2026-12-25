@@ -1,8 +1,9 @@
-"""Atomic SQLite banking ledger with integer-cent balances, RBAC users, and manual review queue."""
+"""Atomic SQLite banking ledger with integer-cent accounting, double-entry journal, idempotency, RBAC, and disputes."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -30,6 +31,11 @@ def hash_api_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
+def hash_request_fingerprint(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -42,6 +48,10 @@ class InsufficientFundsError(LedgerError):
     """Raised when available account balance is below the requested amount."""
 
 
+class ConflictError(LedgerError):
+    """Raised on idempotency mismatch, duplicate dispute, or conflicting state transitions."""
+
+
 class NotFoundError(LedgerError):
     """Raised when a user, account, transaction, or review item does not exist."""
 
@@ -51,7 +61,7 @@ class PermissionDeniedError(LedgerError):
 
 
 class BankingLedger:
-    """SQLite-backed atomic ledger enforcing conservation of funds and review holds."""
+    """SQLite-backed atomic ledger enforcing conservation of funds, double-entry journaling, and review holds."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
@@ -132,10 +142,60 @@ class BankingLedger:
                 resolved_by_user_id INTEGER REFERENCES users(user_id)
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS ledger_entries (
+                entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tx_id INTEGER REFERENCES transactions(tx_id),
+                account_id INTEGER NOT NULL REFERENCES accounts(account_id),
+                bucket TEXT NOT NULL CHECK (bucket IN ('AVAILABLE', 'HELD')),
+                delta_cents INTEGER NOT NULL CHECK (delta_cents != 0),
+                entry_type TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS idempotency_keys (
+                idempotency_key TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(user_id),
+                request_hash TEXT NOT NULL,
+                tx_id INTEGER NOT NULL REFERENCES transactions(tx_id),
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS disputes (
+                dispute_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tx_id INTEGER NOT NULL UNIQUE REFERENCES transactions(tx_id),
+                reason TEXT NOT NULL,
+                reported_by_user_id INTEGER NOT NULL REFERENCES users(user_id),
+                created_at TEXT NOT NULL
+            )
+            """,
         )
         with self._atomic() as conn:
             for stmt in ddl_statements:
                 conn.execute(stmt)
+
+    @staticmethod
+    def _record_entry(
+        conn: sqlite3.Connection,
+        tx_id: int | None,
+        account_id: int,
+        bucket: str,
+        delta_cents: int,
+        entry_type: str,
+        created_at: str,
+    ) -> None:
+        if delta_cents == 0:
+            return
+        conn.execute(
+            """
+            INSERT INTO ledger_entries (tx_id, account_id, bucket, delta_cents, entry_type, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (tx_id, account_id, bucket, int(delta_cents), entry_type, created_at),
+        )
 
     def create_user(self, username: str, role: str, api_key: str | None = None) -> dict[str, Any]:
         if role not in VALID_ROLES:
@@ -183,6 +243,8 @@ class BankingLedger:
                 (owner_user_id, balance_cents, now),
             )
             account_id = int(cur.lastrowid)
+            if balance_cents > 0:
+                self._record_entry(conn, None, account_id, "AVAILABLE", balance_cents, "INITIAL_DEPOSIT", now)
         return self.get_account(account_id)
 
     def get_account(self, account_id: int) -> dict[str, Any]:
@@ -226,6 +288,7 @@ class BankingLedger:
         amount: float,
         step: int,
         risk_scorer,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         clean_type = tx_type.upper()
         if clean_type not in VALID_TX_TYPES:
@@ -239,8 +302,31 @@ class BankingLedger:
             if recipient_account_id == sender_account_id:
                 raise LedgerError("Cannot transfer funds to the same account.")
 
+        clean_idem = idempotency_key.strip() if idempotency_key else None
+        req_hash = hash_request_fingerprint(
+            {
+                "sender_account_id": int(sender_account_id),
+                "recipient_account_id": int(recipient_account_id) if recipient_account_id is not None else None,
+                "tx_type": clean_type,
+                "amount_cents": amount_cents,
+                "step": int(step),
+            }
+        )
+
         now = utc_now_iso()
         with self._atomic() as conn:
+            if clean_idem:
+                existing = conn.execute(
+                    "SELECT user_id, request_hash, response_json FROM idempotency_keys WHERE idempotency_key = ?",
+                    (clean_idem,),
+                ).fetchone()
+                if existing:
+                    if int(existing["user_id"]) != int(actor_user["user_id"]) or str(existing["request_hash"]) != req_hash:
+                        raise ConflictError("Idempotency-Key was already used with a different request or user.")
+                    cached = json.loads(str(existing["response_json"]))
+                    cached["idempotent_replay"] = True
+                    return cached
+
             sender = conn.execute(
                 "SELECT * FROM accounts WHERE account_id = ?", (sender_account_id,)
             ).fetchone()
@@ -324,6 +410,17 @@ class BankingLedger:
             )
             tx_id = int(cur.lastrowid)
 
+            if clean_type == "CASH_IN":
+                self._record_entry(conn, tx_id, sender_account_id, "AVAILABLE", amount_cents, "CASH_IN_CREDIT", now)
+            elif status == "PENDING_REVIEW":
+                self._record_entry(conn, tx_id, sender_account_id, "AVAILABLE", -amount_cents, "ESCROW_HOLD_DEBIT", now)
+                self._record_entry(conn, tx_id, sender_account_id, "HELD", amount_cents, "ESCROW_HOLD_CREDIT", now)
+            else:
+                entry_lbl = "TRANSFER_DEBIT" if clean_type == "TRANSFER" else f"{clean_type}_DEBIT"
+                self._record_entry(conn, tx_id, sender_account_id, "AVAILABLE", -amount_cents, entry_lbl, now)
+                if clean_type == "TRANSFER" and recipient_account_id is not None:
+                    self._record_entry(conn, tx_id, recipient_account_id, "AVAILABLE", amount_cents, "TRANSFER_CREDIT", now)
+
             review_id = None
             if status == "PENDING_REVIEW":
                 rcur = conn.execute(
@@ -332,9 +429,21 @@ class BankingLedger:
                 )
                 review_id = int(rcur.lastrowid)
 
-        tx_out = self.get_transaction(tx_id)
-        tx_out["review_id"] = review_id
-        tx_out["scoring_latency_ms"] = assessment.latency_ms
+            row = conn.execute("SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)).fetchone()
+            tx_out = self._format_transaction(row)
+            tx_out["review_id"] = review_id
+            tx_out["scoring_latency_ms"] = assessment.latency_ms
+            tx_out["idempotent_replay"] = False
+
+            if clean_idem:
+                conn.execute(
+                    """
+                    INSERT INTO idempotency_keys (idempotency_key, user_id, request_hash, tx_id, response_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (clean_idem, int(actor_user["user_id"]), req_hash, tx_id, json.dumps(tx_out), now),
+                )
+
         return tx_out
 
     def get_transaction(self, tx_id: int) -> dict[str, Any]:
@@ -378,6 +487,86 @@ class BankingLedger:
             params.append(int(limit))
             rows = conn.execute(query, tuple(params)).fetchall()
             return [self._format_transaction(r) for r in rows]
+        finally:
+            conn.close()
+
+    def list_ledger_entries(self, account_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        self.get_account(account_id)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT * FROM ledger_entries
+                WHERE account_id = ?
+                ORDER BY entry_id DESC
+                LIMIT ?
+                """,
+                (account_id, int(limit)),
+            ).fetchall()
+            out = []
+            for r in rows:
+                item = dict(r)
+                item["delta_dollars"] = cents_to_dollars(int(item["delta_cents"]))
+                out.append(item)
+            return out
+        finally:
+            conn.close()
+
+    def reconcile_ledger(self) -> dict[str, Any]:
+        """Verify every account's available & held balances exactly match the append-only double-entry journal."""
+        conn = self._connect()
+        try:
+            accounts = conn.execute("SELECT account_id, balance_cents, held_cents FROM accounts ORDER BY account_id ASC").fetchall()
+            entry_sums = conn.execute(
+                """
+                SELECT account_id,
+                       COALESCE(SUM(CASE WHEN bucket = 'AVAILABLE' THEN delta_cents ELSE 0 END), 0) AS avail_sum,
+                       COALESCE(SUM(CASE WHEN bucket = 'HELD' THEN delta_cents ELSE 0 END), 0) AS held_sum
+                FROM ledger_entries
+                GROUP BY account_id
+                """
+            ).fetchall()
+            sums_map = {int(r["account_id"]): (int(r["avail_sum"]), int(r["held_sum"])) for r in entry_sums}
+
+            mismatches = []
+            for acc in accounts:
+                aid = int(acc["account_id"])
+                exp_avail, exp_held = sums_map.get(aid, (0, 0))
+                if int(acc["balance_cents"]) != exp_avail or int(acc["held_cents"]) != exp_held:
+                    mismatches.append(
+                        {
+                            "account_id": aid,
+                            "account_balance_cents": int(acc["balance_cents"]),
+                            "journal_available_cents": exp_avail,
+                            "account_held_cents": int(acc["held_cents"]),
+                            "journal_held_cents": exp_held,
+                        }
+                    )
+
+            unbalanced = conn.execute(
+                """
+                SELECT t.tx_id, COALESCE(SUM(le.delta_cents), 0) AS net_cents
+                FROM transactions t
+                JOIN ledger_entries le ON le.tx_id = t.tx_id
+                WHERE t.tx_type = 'TRANSFER'
+                GROUP BY t.tx_id
+                HAVING net_cents != 0
+                """
+            ).fetchall()
+
+            total_entries = int(conn.execute("SELECT COUNT(*) AS c FROM ledger_entries").fetchone()["c"])
+            total_cents = int(
+                conn.execute("SELECT COALESCE(SUM(balance_cents + held_cents), 0) AS t FROM accounts").fetchone()["t"]
+            )
+            return {
+                "reconciled": len(mismatches) == 0 and len(unbalanced) == 0,
+                "accounts_checked": len(accounts),
+                "total_entries": total_entries,
+                "total_system_cents": total_cents,
+                "total_system_balance": cents_to_dollars(total_cents),
+                "mismatched_accounts": mismatches,
+                "unbalanced_transfer_tx_ids": [int(r["tx_id"]) for r in unbalanced],
+            }
         finally:
             conn.close()
 
@@ -489,6 +678,7 @@ class BankingLedger:
             if row["review_status"] != "PENDING":
                 raise LedgerError(f"Review item {review_id} is already {row['review_status']}.")
 
+            tx_id = int(row["tx_id"])
             amount_cents = int(row["amount_cents"])
             sender_id = int(row["sender_account_id"])
             recipient_id = row["recipient_account_id"]
@@ -502,11 +692,13 @@ class BankingLedger:
                     "UPDATE accounts SET held_cents = held_cents - ? WHERE account_id = ?",
                     (amount_cents, sender_id),
                 )
+                self._record_entry(conn, tx_id, sender_id, "HELD", -amount_cents, "ESCROW_APPROVE_RELEASE", now)
                 if tx_type == "TRANSFER" and recipient_id is not None:
                     conn.execute(
                         "UPDATE accounts SET balance_cents = balance_cents + ? WHERE account_id = ?",
                         (amount_cents, int(recipient_id)),
                     )
+                    self._record_entry(conn, tx_id, int(recipient_id), "AVAILABLE", amount_cents, "TRANSFER_CREDIT", now)
             else:
                 new_review_status = "REJECTED"
                 new_tx_status = "REJECTED"
@@ -515,6 +707,8 @@ class BankingLedger:
                     "UPDATE accounts SET held_cents = held_cents - ?, balance_cents = balance_cents + ? WHERE account_id = ?",
                     (amount_cents, amount_cents, sender_id),
                 )
+                self._record_entry(conn, tx_id, sender_id, "HELD", -amount_cents, "ESCROW_REJECT_RELEASE", now)
+                self._record_entry(conn, tx_id, sender_id, "AVAILABLE", amount_cents, "ESCROW_REJECT_REFUND", now)
 
             conn.execute(
                 """
@@ -522,7 +716,7 @@ class BankingLedger:
                 SET status = ?, resolved_at = ?, resolved_by_user_id = ?
                 WHERE tx_id = ?
                 """,
-                (new_tx_status, now, employee_user["user_id"], int(row["tx_id"])),
+                (new_tx_status, now, employee_user["user_id"], tx_id),
             )
             conn.execute(
                 """
@@ -544,7 +738,7 @@ class BankingLedger:
 
         return {
             "review_id": review_id,
-            "tx_id": int(row["tx_id"]),
+            "tx_id": tx_id,
             "review_status": new_review_status,
             "tx_status": new_tx_status,
             "analyst_label_is_fraud": is_fraud_label,
@@ -552,6 +746,129 @@ class BankingLedger:
             "resolved_by_user_id": employee_user["user_id"],
             "feedback_record": feedback_record,
         }
+
+    def record_dispute(
+        self,
+        employee_user: dict[str, Any],
+        tx_id: int,
+        reason: str = "confirmed chargeback fraud",
+    ) -> dict[str, Any]:
+        """Record a post-settlement confirmed fraud dispute (false negative) to feed River + ADWIN."""
+        if employee_user["role"] != "employee":
+            raise PermissionDeniedError("Only employees can confirm fraud disputes.")
+        clean_reason = reason.strip()
+        if not clean_reason:
+            raise LedgerError("Dispute reason cannot be empty.")
+
+        now = utc_now_iso()
+        with self._atomic() as conn:
+            tx = conn.execute("SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)).fetchone()
+            if not tx:
+                raise NotFoundError(f"Transaction {tx_id} not found.")
+            if tx["status"] != "SETTLED":
+                raise ConflictError(f"Only SETTLED transactions can be disputed (current status: {tx['status']}).")
+
+            existing = conn.execute("SELECT dispute_id FROM disputes WHERE tx_id = ?", (tx_id,)).fetchone()
+            if existing:
+                raise ConflictError(f"Transaction {tx_id} already has a confirmed dispute.")
+
+            cur = conn.execute(
+                "INSERT INTO disputes (tx_id, reason, reported_by_user_id, created_at) VALUES (?, ?, ?, ?)",
+                (tx_id, clean_reason, employee_user["user_id"], now),
+            )
+            dispute_id = int(cur.lastrowid)
+
+            feedback_record = {
+                "step": int(tx["step"]),
+                "type": str(tx["tx_type"]),
+                "amount": cents_to_dollars(int(tx["amount_cents"])),
+                "oldbalanceOrg": cents_to_dollars(int(tx["old_orig_cents"])),
+                "oldbalanceDest": cents_to_dollars(int(tx["old_dest_cents"])),
+            }
+
+        return {
+            "dispute_id": dispute_id,
+            "tx_id": int(tx_id),
+            "reason": clean_reason,
+            "reported_by_user_id": int(employee_user["user_id"]),
+            "created_at": now,
+            "is_fraud_label": 1,
+            "feedback_record": feedback_record,
+        }
+
+    def list_disputes(self, limit: int = 100) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT d.dispute_id, d.tx_id, d.reason, d.reported_by_user_id, d.created_at,
+                       t.tx_type, t.amount_cents, t.sender_account_id, t.recipient_account_id,
+                       t.risk_score, t.model_used
+                FROM disputes d
+                JOIN transactions t ON t.tx_id = d.tx_id
+                ORDER BY d.dispute_id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            out = []
+            for r in rows:
+                item = dict(r)
+                item["amount"] = cents_to_dollars(int(item["amount_cents"]))
+                out.append(item)
+            return out
+        finally:
+            conn.close()
+
+    def list_labeled_feedback_events(self) -> list[dict[str, Any]]:
+        """Return all verified feedback events (review decisions + disputes) in chronological order for startup replay."""
+        conn = self._connect()
+        try:
+            review_rows = conn.execute(
+                """
+                SELECT rq.review_id AS source_id, rq.resolved_at AS event_time,
+                       rq.analyst_label_is_fraud AS is_fraud,
+                       t.step, t.tx_type, t.amount_cents, t.old_orig_cents, t.old_dest_cents
+                FROM review_queue rq
+                JOIN transactions t ON t.tx_id = rq.tx_id
+                WHERE rq.status IN ('APPROVED', 'REJECTED')
+                  AND rq.analyst_label_is_fraud IS NOT NULL
+                """
+            ).fetchall()
+
+            dispute_rows = conn.execute(
+                """
+                SELECT d.dispute_id AS source_id, d.created_at AS event_time,
+                       1 AS is_fraud,
+                       t.step, t.tx_type, t.amount_cents, t.old_orig_cents, t.old_dest_cents
+                FROM disputes d
+                JOIN transactions t ON t.tx_id = d.tx_id
+                """
+            ).fetchall()
+
+            events: list[dict[str, Any]] = []
+            for src, rows in (("review_queue", review_rows), ("dispute", dispute_rows)):
+                for r in rows:
+                    events.append(
+                        {
+                            "source": src,
+                            "source_id": int(r["source_id"]),
+                            "event_time": str(r["event_time"]),
+                            "is_fraud": int(r["is_fraud"]),
+                            "record": {
+                                "step": int(r["step"]),
+                                "type": str(r["tx_type"]),
+                                "amount": cents_to_dollars(int(r["amount_cents"])),
+                                "oldbalanceOrg": cents_to_dollars(int(r["old_orig_cents"])),
+                                "oldbalanceDest": cents_to_dollars(int(r["old_dest_cents"])),
+                            },
+                        }
+                    )
+
+            events.sort(key=lambda e: (e["event_time"], e["source"], e["source_id"]))
+            return events
+        finally:
+            conn.close()
 
     @staticmethod
     def _format_account(row: sqlite3.Row) -> dict[str, Any]:

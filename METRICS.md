@@ -59,11 +59,11 @@ Shift injected at index 40,000 (`step=517`). Pre-drift: 40k rows (1,172 frauds);
 * At `24h` delay, ingesting stale pre-drift labels initially pulls early ROC-AUC down to `0.575824` before recovering to `0.830099` late. At `72h` delay, recovery concentrates in the final 30,000 events (rolling 10k-window ROC-AUC climbs to `0.897`–`0.933` and PR-AUC to `0.364`–`0.581`).
 * **Calibration note:** Over the high-fraud tail (~2.5% fraud rate), `pos_weight=50.0` causes Naive Bayes Adaptive leaves to saturate predicted probability at `1.0` for >1% of legitimate transactions, pushing aggregate `recall_at_1pct_fpr` to `0.0` even when rolling 10k windows reach `39%`–`56%`. Dynamic probability calibration or lower positive weighting is needed when targeting a strict 1% FPR under severe base-rate shift.
 
-## 5. Local macOS arm64 Verification
+## 5. Local macOS arm64 Verification (v3 Hardened)
 
 * Portable `.ubj` load check (200 sample test rows: 100 fraud, 100 legit): 101 flagged, 100/100 frauds caught, 200 live River updates, mean scoring latency `0.0329 ms`.
 * End-to-end 50-event API replay (`scripts/replay_sample_stream.py --limit 50`): 39 settled directly, 11 flagged (10/10 frauds rejected, 1 legit approved), 11 live River updates, exact penny reconciliation (`5,264,418,927` cents, `balance_reconciled: true`).
-* Automated offline `pytest` suite (ledger invariants, 6-thread concurrent overdraft test, RBAC, statements, transaction history, ADWIN auto-fallback & reset, feature parity, leakage checks): `11 passed in 1.19s`.
+* Automated offline `pytest` suite (ledger invariants, 6-thread concurrent overdraft test, idempotency replay/conflict checks, double-entry journal reconciliation, post-settlement dispute false-negative feedback, deterministic SQLite startup replay, RBAC, ADWIN auto-fallback & reset, feature parity, leakage checks): `14 passed in 1.30s`.
 
 ## 6. Honest Limitations
 
