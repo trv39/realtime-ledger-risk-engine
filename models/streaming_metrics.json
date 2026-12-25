@@ -1,0 +1,67 @@
+{
+  "pos_weight": 50.0,
+  "warmup_source": "last 100000 chronological rows of train.parquet (steps <= 322)",
+  "test_stream_source": "all 831925 chronological rows of test.parquet (steps 323 to 743)",
+  "hoeffding_tree": {
+    "roc_auc": 0.986713,
+    "pr_auc": 0.740539,
+    "recall_at_1pct_fpr": 0.943231,
+    "actual_fpr_at_cutoff": 0.009301,
+    "threshold_at_1pct_fpr": 0.085232,
+    "river_streaming_roc_auc": 0.969472,
+    "warmup_rows": 100000,
+    "warmup_time_sec": 0.3478,
+    "stream_rows": 831925,
+    "stream_total_time_sec": 11.5426,
+    "throughput_events_per_sec": 72074.57,
+    "adwin_error_drifts_detected": 27,
+    "first_5_drift_indices": [
+      22463,
+      27519,
+      32223,
+      44383,
+      142047
+    ],
+    "single_row_predict_ms": {
+      "mean_ms": 0.0075,
+      "p50_ms": 0.0016,
+      "p95_ms": 0.0021
+    },
+    "single_row_learn_ms": {
+      "mean_ms": 0.0023,
+      "p50_ms": 0.0022,
+      "p95_ms": 0.0024
+    }
+  },
+  "hoeffding_adaptive_tree": {
+    "roc_auc": 0.967191,
+    "pr_auc": 0.316052,
+    "recall_at_1pct_fpr": 0.882969,
+    "actual_fpr_at_cutoff": 0.009978,
+    "threshold_at_1pct_fpr": 0.443961,
+    "river_streaming_roc_auc": 0.953277,
+    "warmup_rows": 100000,
+    "warmup_time_sec": 9.9753,
+    "stream_rows": 831925,
+    "stream_total_time_sec": 120.9191,
+    "throughput_events_per_sec": 6880.01,
+    "adwin_error_drifts_detected": 124,
+    "first_5_drift_indices": [
+      2655,
+      7519,
+      14911,
+      15711,
+      26943
+    ],
+    "single_row_predict_ms": {
+      "mean_ms": 0.0202,
+      "p50_ms": 0.019,
+      "p95_ms": 0.0282
+    },
+    "single_row_learn_ms": {
+      "mean_ms": 0.0714,
+      "p50_ms": 0.0668,
+      "p95_ms": 0.0854
+    }
+  }
+}

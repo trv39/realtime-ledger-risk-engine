@@ -1,0 +1,40 @@
+{
+  "rows_filtered_transfer_cashout": 2770409,
+  "rows_after_dedup": 2770409,
+  "duplicates_removed": 0,
+  "cutoff_step": 322,
+  "train_step_range": [
+    1,
+    322
+  ],
+  "test_step_range": [
+    323,
+    743
+  ],
+  "train_rows": 1938484,
+  "train_fraud_count": 3633,
+  "train_fraud_rate": 0.001874,
+  "test_rows": 831925,
+  "test_fraud_count": 4580,
+  "test_fraud_rate": 0.005505,
+  "train_test_exact_key_overlap": 0,
+  "shared_nameOrig_across_split": 744,
+  "shared_nameDest_across_split": 261296,
+  "feature_columns": [
+    "is_transfer",
+    "hour_of_day",
+    "amount",
+    "log_amount",
+    "oldbalanceOrg",
+    "oldbalanceDest",
+    "orig_balance_minus_amount",
+    "amount_to_orig_balance_ratio",
+    "orig_balance_is_zero",
+    "dest_balance_is_zero"
+  ],
+  "cached_files": {
+    "train": "/kaggle/working/cache/train.parquet",
+    "test": "/kaggle/working/cache/test.parquet",
+    "sample_csv": "/kaggle/working/cache/sample_transactions.csv"
+  }
+}

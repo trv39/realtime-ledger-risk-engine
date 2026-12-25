@@ -1,0 +1,44 @@
+{
+  "train_rows": 1938484,
+  "test_rows": 831925,
+  "scale_pos_weight": 532.5767,
+  "logistic_regression": {
+    "roc_auc": 0.968157,
+    "pr_auc": 0.410484,
+    "recall_at_1pct_fpr": 0.526856,
+    "actual_fpr_at_cutoff": 0.00999,
+    "threshold_at_1pct_fpr": 0.950767,
+    "train_time_sec": 7.7243,
+    "batch_infer_ms_per_1k": 0.1978,
+    "single_row_latency_ms": {
+      "mean_ms": 0.4419,
+      "p50_ms": 0.4377,
+      "p95_ms": 0.4717
+    }
+  },
+  "xgboost_hist": {
+    "roc_auc": 0.999946,
+    "pr_auc": 0.990959,
+    "recall_at_1pct_fpr": 0.999782,
+    "actual_fpr_at_cutoff": 0.00999,
+    "threshold_at_1pct_fpr": 0.001123,
+    "train_time_sec": 18.6219,
+    "batch_infer_ms_per_1k": 2.2575,
+    "single_row_latency_ms": {
+      "mean_ms": 0.3204,
+      "p50_ms": 0.2872,
+      "p95_ms": 0.3332
+    },
+    "operating_point_from_val_1pct_fpr": {
+      "threshold": 0.001235,
+      "test_recall": 0.999782,
+      "test_fpr": 0.009164,
+      "test_precision": 0.376532
+    }
+  },
+  "export_verification": {
+    "model_path": "/kaggle/working/export/xgb_paysim.ubj",
+    "model_size_kb": 586.61,
+    "ubj_reload_max_abs_diff": 0.0
+  }
+}

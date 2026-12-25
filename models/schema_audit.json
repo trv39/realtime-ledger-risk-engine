@@ -1,0 +1,139 @@
+{
+  "csv_path": "/kaggle/input/datasets/ealaxi/paysim1/PS_20174392719_1491204439457_log.csv",
+  "rows": 6362620,
+  "columns": 11,
+  "exact_duplicate_rows": 0,
+  "step_min": 1,
+  "step_max": 743,
+  "step_is_monotonic_increasing": true,
+  "overall_fraud_count": 8213,
+  "overall_fraud_rate": 0.001291,
+  "flagged_fraud_count": 16,
+  "schema": [
+    {
+      "column": "step",
+      "dtype": "int64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "type",
+      "dtype": "object",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "amount",
+      "dtype": "float64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "nameOrig",
+      "dtype": "object",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "oldbalanceOrg",
+      "dtype": "float64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "newbalanceOrig",
+      "dtype": "float64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "nameDest",
+      "dtype": "object",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "oldbalanceDest",
+      "dtype": "float64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "newbalanceDest",
+      "dtype": "float64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "isFraud",
+      "dtype": "int64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    },
+    {
+      "column": "isFlaggedFraud",
+      "dtype": "int64",
+      "null_rate": 0.0,
+      "empty_rate": 0.0
+    }
+  ],
+  "sample_row": {
+    "step": 1,
+    "type": "PAYMENT",
+    "amount": 9839.64,
+    "nameOrig": "C1231006815",
+    "oldbalanceOrg": 170136.0,
+    "newbalanceOrig": 160296.36,
+    "nameDest": "M1979787155",
+    "oldbalanceDest": 0.0,
+    "newbalanceDest": 0.0,
+    "isFraud": 0,
+    "isFlaggedFraud": 0
+  },
+  "fraud_by_type": [
+    {
+      "type": "CASH_IN",
+      "total": 1399284,
+      "fraud": 0,
+      "fraud_rate": 0.0
+    },
+    {
+      "type": "CASH_OUT",
+      "total": 2237500,
+      "fraud": 4116,
+      "fraud_rate": 0.00184
+    },
+    {
+      "type": "DEBIT",
+      "total": 41432,
+      "fraud": 0,
+      "fraud_rate": 0.0
+    },
+    {
+      "type": "PAYMENT",
+      "total": 2151495,
+      "fraud": 0,
+      "fraud_rate": 0.0
+    },
+    {
+      "type": "TRANSFER",
+      "total": 532909,
+      "fraud": 4097,
+      "fraud_rate": 0.007688
+    }
+  ],
+  "leakage_audit": {
+    "non_fraud": {
+      "count": 6354407,
+      "newbalanceOrig_is_zero_rate": 0.5668,
+      "dest_balance_unchanged_when_amount_gt_0_rate": 0.364,
+      "exact_drain_to_zero_rate": 0.0
+    },
+    "fraud": {
+      "count": 8213,
+      "newbalanceOrig_is_zero_rate": 0.9805,
+      "dest_balance_unchanged_when_amount_gt_0_rate": 0.4956,
+      "exact_drain_to_zero_rate": 0.977
+    }
+  }
+}

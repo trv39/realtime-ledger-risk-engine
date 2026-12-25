@@ -1,0 +1,31 @@
+{
+  "model_file": "xgb_paysim.ubj",
+  "model_format": "xgboost_ubj",
+  "xgboost_version": "3.4.1",
+  "feature_columns": [
+    "is_transfer",
+    "hour_of_day",
+    "amount",
+    "log_amount",
+    "oldbalanceOrg",
+    "oldbalanceDest",
+    "orig_balance_minus_amount",
+    "amount_to_orig_balance_ratio",
+    "orig_balance_is_zero",
+    "dest_balance_is_zero"
+  ],
+  "allowed_types": [
+    "TRANSFER",
+    "CASH_OUT"
+  ],
+  "excluded_leaky_columns": [
+    "newbalanceOrig",
+    "newbalanceDest",
+    "isFlaggedFraud",
+    "nameOrig",
+    "nameDest"
+  ],
+  "recommended_threshold": 0.001235,
+  "threshold_calibration_note": "Calibrated for <=1% FPR on chronological train validation tail (steps > 279 and <= 322).",
+  "ubj_reload_max_abs_diff": 0.0
+}

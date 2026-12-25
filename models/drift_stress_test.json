@@ -1,0 +1,68 @@
+{
+  "drift_scenario": "Abrupt attacker tactic shift at index 40000: fraud drains 35%-75% of oldbalanceOrg instead of 100%.",
+  "total_events": 120000,
+  "adwin_drifts_before_40k": 6,
+  "adwin_drifts_after_40k": 4,
+  "first_5_post_drift_alerts": [
+    41247,
+    53215,
+    75551,
+    105311
+  ],
+  "segments": {
+    "phase1_pre_drift": {
+      "rows": 40000,
+      "fraud_count": 30,
+      "frozen_xgboost": {
+        "roc_auc": 0.999878,
+        "pr_auc": 0.904473,
+        "recall_at_1pct_fpr": 1.0,
+        "actual_fpr_at_cutoff": 0.009857,
+        "threshold_at_1pct_fpr": 0.001324
+      },
+      "online_hoeffding_adaptive_tree": {
+        "roc_auc": 0.784422,
+        "pr_auc": 0.008328,
+        "recall_at_1pct_fpr": 0.0,
+        "actual_fpr_at_cutoff": 0.0,
+        "threshold_at_1pct_fpr": Infinity
+      }
+    },
+    "phase2_post_drift_early": {
+      "rows": 20000,
+      "fraud_count": 24,
+      "frozen_xgboost": {
+        "roc_auc": 0.753732,
+        "pr_auc": 0.045257,
+        "recall_at_1pct_fpr": 0.083333,
+        "actual_fpr_at_cutoff": 0.009561,
+        "threshold_at_1pct_fpr": 0.001929
+      },
+      "online_hoeffding_adaptive_tree": {
+        "roc_auc": 0.910156,
+        "pr_auc": 0.0676,
+        "recall_at_1pct_fpr": 0.541667,
+        "actual_fpr_at_cutoff": 0.003504,
+        "threshold_at_1pct_fpr": 0.837612
+      }
+    },
+    "phase2_post_drift_late": {
+      "rows": 60000,
+      "fraud_count": 38,
+      "frozen_xgboost": {
+        "roc_auc": 0.737418,
+        "pr_auc": 0.041428,
+        "recall_at_1pct_fpr": 0.184211,
+        "actual_fpr_at_cutoff": 0.00999,
+        "threshold_at_1pct_fpr": 0.000872
+      },
+      "online_hoeffding_adaptive_tree": {
+        "roc_auc": 0.94391,
+        "pr_auc": 0.1204,
+        "recall_at_1pct_fpr": 0.631579,
+        "actual_fpr_at_cutoff": 0.009006,
+        "threshold_at_1pct_fpr": 0.301241
+      }
+    }
+  }
+}
