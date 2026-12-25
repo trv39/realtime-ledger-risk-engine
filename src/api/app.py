@@ -72,7 +72,7 @@ def create_app(
 
     app = FastAPI(
         title="Real-Time Banking Ledger & Streaming Credit-Risk Engine",
-        version="0.1.0",
+        version="0.2.0",
     )
     app.state.ledger = ledger
     app.state.risk_engine = engine
@@ -101,9 +101,28 @@ def create_app(
             "status": "ok",
             "risk_threshold": engine.threshold,
             "online_updates": engine.online_updates,
+            "active_risk_mode": getattr(engine, "active_mode", "xgboost_primary"),
+            "drift_active": getattr(engine, "drift_active", False),
             "total_system_cents": total_cents,
             "total_system_balance": cents_to_dollars(total_cents),
         }
+
+    @app.get("/risk/status")
+    def risk_status(_: dict[str, Any] = Depends(require_employee)) -> dict[str, Any]:
+        if hasattr(engine, "get_status"):
+            return engine.get_status()
+        return {
+            "active_mode": getattr(engine, "active_mode", "xgboost_primary"),
+            "drift_active": getattr(engine, "drift_active", False),
+            "online_updates": engine.online_updates,
+            "primary_threshold": engine.threshold,
+        }
+
+    @app.post("/risk/reset-drift")
+    def reset_drift(_: dict[str, Any] = Depends(require_employee)) -> dict[str, Any]:
+        if hasattr(engine, "reset_drift_mode"):
+            return engine.reset_drift_mode()
+        return {"active_mode": "xgboost_primary", "drift_active": False}
 
     @app.post("/users", status_code=status.HTTP_201_CREATED)
     def create_user(payload: UserCreateRequest) -> dict[str, Any]:
@@ -154,6 +173,45 @@ def create_app(
                 detail="Customers can only inspect their own accounts.",
             )
         return account
+
+    @app.get("/accounts/{account_id}/statement")
+    def get_account_statement(
+        account_id: int,
+        limit: int = Query(default=50, ge=1, le=200),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        try:
+            account = ledger.get_account(account_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        if user["role"] == "customer" and account["owner_user_id"] != user["user_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Customers can only inspect statements for their own accounts.",
+            )
+        return ledger.get_account_statement(account_id=account_id, limit=limit)
+
+    @app.get("/transactions")
+    def list_transactions(
+        account_id: int | None = Query(default=None, gt=0),
+        tx_status: Literal["SETTLED", "PENDING_REVIEW", "REJECTED"] | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> list[dict[str, Any]]:
+        if user["role"] == "customer":
+            if account_id is not None:
+                try:
+                    account = ledger.get_account(account_id)
+                except NotFoundError as exc:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+                if account["owner_user_id"] != user["user_id"]:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Customers can only view transactions for their own accounts.",
+                    )
+                return ledger.list_transactions(account_id=account_id, status=tx_status, limit=limit)
+            return ledger.list_transactions(owner_user_id=user["user_id"], status=tx_status, limit=limit)
+        return ledger.list_transactions(account_id=account_id, status=tx_status, limit=limit)
 
     @app.post("/transactions", status_code=status.HTTP_201_CREATED)
     def submit_transaction(
@@ -211,6 +269,8 @@ def create_app(
             result["analyst_label_is_fraud"],
         )
         result["online_updates"] = updates
+        result["active_risk_mode"] = getattr(engine, "active_mode", "xgboost_primary")
+        result["drift_active"] = getattr(engine, "drift_active", False)
         return result
 
     return app

@@ -347,6 +347,87 @@ class BankingLedger:
         finally:
             conn.close()
 
+    def list_transactions(
+        self,
+        account_id: int | None = None,
+        owner_user_id: int | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            clauses = []
+            params: list[Any] = []
+            if account_id is not None:
+                clauses.append("(t.sender_account_id = ? OR t.recipient_account_id = ?)")
+                params.extend([account_id, account_id])
+            if owner_user_id is not None:
+                clauses.append(
+                    "(t.sender_account_id IN (SELECT account_id FROM accounts WHERE owner_user_id = ?) "
+                    "OR t.recipient_account_id IN (SELECT account_id FROM accounts WHERE owner_user_id = ?))"
+                )
+                params.extend([owner_user_id, owner_user_id])
+            if status is not None:
+                clauses.append("t.status = ?")
+                params.append(status.upper())
+
+            query = "SELECT t.* FROM transactions t"
+            if clauses:
+                query += " WHERE " + " AND ".join(clauses)
+            query += " ORDER BY t.tx_id DESC LIMIT ?"
+            params.append(int(limit))
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [self._format_transaction(r) for r in rows]
+        finally:
+            conn.close()
+
+    def get_account_statement(self, account_id: int, limit: int = 50) -> dict[str, Any]:
+        account = self.get_account(account_id)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT * FROM transactions
+                WHERE sender_account_id = ? OR recipient_account_id = ?
+                ORDER BY tx_id DESC
+                """,
+                (account_id, account_id),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        settled_inflow_cents = 0
+        settled_outflow_cents = 0
+        counts = {"SETTLED": 0, "PENDING_REVIEW": 0, "REJECTED": 0}
+
+        for r in rows:
+            st = str(r["status"])
+            if st in counts:
+                counts[st] += 1
+            if st == "SETTLED":
+                amt = int(r["amount_cents"])
+                if r["tx_type"] == "CASH_IN" and int(r["sender_account_id"]) == account_id:
+                    settled_inflow_cents += amt
+                elif r["recipient_account_id"] is not None and int(r["recipient_account_id"]) == account_id:
+                    settled_inflow_cents += amt
+                elif int(r["sender_account_id"]) == account_id:
+                    settled_outflow_cents += amt
+
+        return {
+            "account": account,
+            "summary": {
+                "total_transactions": len(rows),
+                "settled_count": counts["SETTLED"],
+                "pending_review_count": counts["PENDING_REVIEW"],
+                "rejected_count": counts["REJECTED"],
+                "settled_inflow_cents": settled_inflow_cents,
+                "settled_inflow": cents_to_dollars(settled_inflow_cents),
+                "settled_outflow_cents": settled_outflow_cents,
+                "settled_outflow": cents_to_dollars(settled_outflow_cents),
+            },
+            "recent_transactions": [self._format_transaction(r) for r in rows[:limit]],
+        }
+
     def list_review_queue(self, status: str | None = "PENDING") -> list[dict[str, Any]]:
         conn = self._connect()
         try:
