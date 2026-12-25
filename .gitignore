@@ -12,3 +12,6 @@ data/processed/
 artifacts/
 notes/
 interview_prep/
+
+# Local interview prep notes
+INTERVIEW_PREP.md
